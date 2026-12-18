@@ -1,4 +1,5 @@
 import { api, briefFields, button, check, choose, dateLabel, el, esc, external, field, form, notice, phases, policyLinks, registrationForm, roles, row, serialize, tag, textarea } from './ui.js';
+import { matchesPage, renderShell, workspaceOptions } from './workspace-shell.js';
 import { briefLocale, locale, localized, localeTag, t, updateLinks } from './locale.js';
 
 const tabs = {
@@ -288,7 +289,20 @@ function certificates(state) {
 
 export async function renderWorkspace(route, initialRole) {
   let state = await api('workspace');
-  let tab = 'overview';
+  const pref = (key, fallback) => {
+    try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+  };
+  const persist = (key, value) => {
+    try { localStorage.setItem(key, value); } catch { /* This browser does not allow preference storage. */ }
+  };
+  const media = window.matchMedia('(prefers-color-scheme: dark)');
+  let theme = pref('swap-workspace-theme', media.matches ? 'dark' : 'light') === 'dark' ? 'dark' : 'light';
+  let compact = pref('swap-workspace-compact', '0') === '1';
+  const requestedView = () => new URL(location.href).searchParams.get('view') || 'overview';
+  let tab = requestedView();
+  let dialogTrigger;
+  let guideStep = 0;
+  document.body.classList.add('workspace-active');
   let selected = initialRole;
   let feedback = '';
   let registrationStage = 0;
@@ -357,11 +371,13 @@ export async function renderWorkspace(route, initialRole) {
   };
   function render(open = []) {
     const kind = state.role === 'organizer' ? 'organizer' : 'participant';
-    const available = kind === 'organizer' && state.audit ? [...tabs[kind], ['audit', 'Audit and delivery']] : tabs[kind];
-    const options = available.filter(([key]) => (!state.scope || state.scope === 'admin' || activeTabs[state.scope]?.includes(key)) &&
-      (key !== 'assignment' || state.role === 'builder') &&
-      (key !== 'reviews' || state.role !== 'new') && (key !== 'certificates' || state.role !== 'new'));
-    if (!options.some(([key]) => key === tab)) tab = options[0][0];
+    const options = workspaceOptions(state, tabs.organizer, tabs.participant, activeTabs);
+    if (!options.some(([key]) => key === tab)) tab = options[0]?.[0] ?? 'overview';
+    const activeView = new URL(location.href);
+    if (activeView.searchParams.has('view') && !options.some(([key]) => key === activeView.searchParams.get('view'))) {
+      activeView.searchParams.delete('view');
+      history.replaceState({}, '', activeView);
+    }
     const heading = state.role === 'organizer' ? t('Organizer workspace') : (state.name || t('Event workspace'));
     const deadlineDay = state.settings.phase === 'build' ? 16 : (state.settings.phase === 'review' ? 18 : null);
     let deadline = '';
@@ -371,14 +387,7 @@ export async function renderWorkspace(route, initialRole) {
       deadline = t('Scheduled deadline {date} IST', { date: dateLabel(date.toISOString().slice(0, 10)) });
     }
     document.title = t(roles[state.role]) + ' | Swap Hack';
-    route.innerHTML = `
-      ${state.demo ? `<div class="demo-strip"><span><strong>${t('Demo event')}</strong> · ${t('Use fictional details')}</span><div><a href="/demo">${t('Switch demo role')}</a> · <a href="/workspace">${t('Return to live workspace')}</a></div></div>` : ''}
-      <div class="workspace-head"><div><p class="eyebrow">${esc(t(roles[state.role]))}</p><h1 dir="auto">${esc(heading)}</h1><div class="meta">${tag(phases[state.settings.phase])}${deadline ? tag(deadline) : ''}${state.staff ? tag(state.staff) : ''}</div></div>
-        <button type="button" class="button button-outline" data-sign-out>${t('Sign out')}</button></div>
-      <nav class="tab-nav" aria-label="${t('Workspace sections')}">${options.map(([key, name]) => `<button type="button" class="button button-${key === tab ? 'ink' : 'outline'}" data-tab="${key}" ${key === tab ? 'aria-current="page"' : ''}>${t(name)}</button>`).join('')}</nav>
-      <p class="notice" id="workspace-feedback" role="status" tabindex="-1">${esc(feedback)}</p>
-      ${pages[kind][tab](state, selected)}
-      <div class="spaced">${home()}</div>`;
+    route.innerHTML = renderShell({ state, options, tab, heading, deadline, theme, compact, feedback, content: options.length ? pages[kind][tab](state, selected) : empty('No workspace sections are available for this account.') });
     updateLinks(route);
     restoreDrafts();
     paintRegistration();
@@ -387,6 +396,75 @@ export async function renderWorkspace(route, initialRole) {
       if (details) details.open = true;
     }
   }
+  function switchView(view) {
+    const options = workspaceOptions(state, tabs.organizer, tabs.participant, activeTabs);
+    if (!options.some(([key]) => key === view)) return;
+    const url = new URL(location.href);
+    if (view === options[0]?.[0]) url.searchParams.delete('view');
+    else url.searchParams.set('view', view);
+    if (url.href !== location.href) history.pushState({}, '', url);
+    const open = openCards();
+    tab = view;
+    feedback = '';
+    render(open);
+    el('#workspace-content', route)?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+  function showDialog(key, trigger) {
+    const dialog = el('[data-wp-dialog="' + key + '"]', route);
+    if (!dialog || dialog.open || route.querySelector('dialog[open]')) return;
+    dialogTrigger = trigger;
+    dialog.addEventListener('close', () => {
+      if (dialogTrigger?.isConnected) dialogTrigger.focus({ preventScroll: true });
+      dialogTrigger = null;
+    }, { once: true });
+    dialog.showModal();
+    if (key === 'guide') { guideStep = 0; paintGuide(dialog); }
+    dialog.querySelector('[data-wp-query], [data-wp-close]')?.focus();
+  }
+  function paintGuide(dialog) {
+    const steps = [...dialog.querySelectorAll('[data-wp-step]')];
+    steps.forEach((step, i) => { step.hidden = i !== guideStep; });
+    el('[data-wp-progress]', dialog).textContent = t('Step {current} of {total}', { current: guideStep + 1, total: steps.length });
+    el('[data-wp-prev]', dialog).disabled = guideStep === 0;
+    el('[data-wp-next]', dialog).textContent = t(guideStep === steps.length - 1 ? 'Finish' : 'Next');
+  }
+  function filterPages(queryInput) {
+    const dialog = queryInput.closest('dialog');
+    const items = [...dialog.querySelectorAll('[data-tab]')];
+    for (const item of items) item.hidden = !matchesPage(item.textContent, queryInput.value);
+    el('.wp-search-empty', dialog).hidden = items.some((item) => !item.hidden);
+  }
+  window.addEventListener('popstate', () => {
+    if (requestedView() === tab) return;
+    tab = requestedView();
+    feedback = '';
+    render();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+    if (event.target.closest?.('textarea,input,[contenteditable="true"]') || route.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    showDialog('search', el('[data-wp-open="search"]', route));
+  });
+  route.onkeydown = (event) => {
+    const search = event.target.closest('[data-wp-dialog="search"]');
+    if (!search || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+    const items = [...search.querySelectorAll('[data-tab]:not([hidden])')];
+    if (!items.length) return;
+    const queryInput = el('[data-wp-query]', search);
+    if (event.key === 'Enter' && event.target === queryInput) {
+      event.preventDefault();
+      items[0].click();
+    } else if (event.key !== 'Enter') {
+      event.preventDefault();
+      const index = items.indexOf(document.activeElement);
+      if (event.key === 'ArrowUp' && index === 0) { queryInput.focus(); return; }
+      const next = index === -1 ? (event.key === 'ArrowDown' ? 0 : items.length - 1) :
+        (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next].focus();
+    }
+  };
   route.addEventListener('swap-locale', () => {
     for (const [key, draft] of drafts) {
       if (!key.startsWith('register:') && !key.startsWith('team-invitation:')) continue;
@@ -396,6 +474,7 @@ export async function renderWorkspace(route, initialRole) {
     render(openCards());
   });
   route.oninput = (event) => {
+    if (event.target.matches('[data-wp-query]')) { filterPages(event.target); return; }
     if (event.target.form && !['radio', 'checkbox'].includes(event.target.type)) remember(event.target.form);
   };
 
@@ -417,11 +496,47 @@ export async function renderWorkspace(route, initialRole) {
       return;
     }
     const tabButton = event.target.closest('[data-tab]');
-    if (tabButton) {
-      tab = tabButton.dataset.tab;
-      feedback = '';
-      render();
-      route.querySelector('[data-tab="' + tab + '"]')?.focus();
+    if (tabButton) { switchView(tabButton.dataset.tab); return; }
+    const menuButton = event.target.closest('[data-wp-open]');
+    if (menuButton) { showDialog(menuButton.dataset.wpOpen, menuButton); return; }
+    const guideControl = event.target.closest('[data-wp-prev],[data-wp-next]');
+    if (guideControl) {
+      const dialog = guideControl.closest('dialog');
+      const last = dialog.querySelectorAll('[data-wp-step]').length - 1;
+      if (guideControl.hasAttribute('data-wp-next') && guideStep === last) dialog.close();
+      else {
+        guideStep = Math.max(0, Math.min(last, guideStep + (guideControl.hasAttribute('data-wp-next') ? 1 : -1)));
+        paintGuide(dialog);
+        if (guideControl.disabled) el('[data-wp-next]', dialog).focus();
+      }
+      return;
+    }
+    const close = event.target.closest('[data-wp-close]');
+    if (close) { close.closest('dialog')?.close(); return; }
+    if (event.target.matches('dialog.wp-dialog')) {
+      const rect = event.target.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) event.target.close();
+      return;
+    }
+    const themeControl = event.target.closest('[data-wp-theme]');
+    const compactControl = event.target.closest('[data-wp-compact]');
+    if (themeControl || compactControl) {
+      if (themeControl) {
+        theme = theme === 'dark' ? 'light' : 'dark';
+        persist('swap-workspace-theme', theme);
+      } else {
+        compact = !compact;
+        persist('swap-workspace-compact', compact ? '1' : '0');
+      }
+      render(openCards());
+      el(themeControl ? '[data-wp-theme]' : '[data-wp-compact]', route)?.focus({ preventScroll: true });
+      return;
+    }
+    const languageControl = event.target.closest('[data-wp-language]');
+    if (languageControl) {
+      document.querySelector('.locale-control button[value="' + languageControl.dataset.wpLanguage + '"]')?.click();
+      el('.wp-account summary', route)?.focus({ preventScroll: true });
+      return;
     }
     const signOut = event.target.closest('[data-sign-out]');
     if (signOut) {
@@ -430,7 +545,9 @@ export async function renderWorkspace(route, initialRole) {
         await api('sign-out', {});
         location.href = localized(state.demo ? '/demo' : '/workspace');
       } catch (error) {
-        el('#workspace-feedback', route).textContent = error.message;
+        const target = el('#workspace-feedback', route);
+        target.textContent = error.message;
+        target.hidden = false;
         signOut.disabled = false;
       }
     }

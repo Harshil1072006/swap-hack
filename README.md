@@ -22,6 +22,12 @@ cp .dev.vars.example .dev.vars
 npm run dev
 ```
 
+## Workspace navigation
+
+After signing in, use the sidebar (or the menu on phones) to open the sections available to your role. The overview shows the current phase, the next useful action, and counts from your own workspace. **Search workspace pages** (Ctrl+K or Command+K) searches page names, not participant records. Use the account menu to change language or sign out, and the appearance control to switch between light and dark mode.
+
+To try the new workspace without changing a live event, open `/demo` and select a fictional builder, pain finder, judge or organizer. The workspace shell does not change event phases, assignment rules, scoring or storage. Run `npm test` for the workspace and event checks.
+
 ## Deploy to Cloudflare
 
 1. Install dependencies using `npm ci`, then run `npx wrangler login` with your Cloudflare account.
